@@ -1,222 +1,230 @@
-# Gavel: Correctness Under Concurrency in a Live Auction House
+# ✈ SkySearch — Airline Flight Web Application
 
-CS6103 Intro to Java, final project. Upasana Chakraborty, NYU Tandon.
-
-Gavel is a live auction house. Many people bid on the same item at the same moment, and the
-engineering goal is **correctness under concurrency**: no lost bids, exactly one leader per
-auction, escrow that always matches, no money created or destroyed, and every auction settled
-exactly once.
-
-* **Server:** Spring Boot (REST API, WebSocket, dependency injection, typed settings, a scheduled task).
-* **Database:** MySQL through plain JDBC and a HikariCP pool. Every SQL statement, row lock and transaction is hand-written and visible.
-* **Client:** a JavaFX desktop app that talks to the server with Java's own `HttpClient` and `WebSocket`.
-
-Spring handles the plumbing (HTTP, JSON, threads). Everything that makes Gavel correct is
-ordinary Java in `gavel.server.db` and `gavel.server.service`.
-
-![Live outbid notice](docs/outbid-live.png)
+A Flask + PostgreSQL web app that lets users search for flights by route and date range, and view seat availability for any flight.
 
 ---
 
-## 1. Architecture
+## Tech Stack
 
-```
-  JavaFX app (gavel.client.ui)                 bots (gavel.tools.BotLoadTest)
-        |   GavelApi: java.net.http HttpClient + WebSocket
-        |   REST  /api/...  (actions)          WebSocket /ws  (live events)
-        v                                         ^
-  +-----------------------------------------------|-------------------+
-  | Spring Boot (GavelServerApplication, port 8080)                     |
-  |   web:   AuthController  WalletController  AuctionController       |
-  |          AdminController  ApiErrors  TokenStore  AccountResolver   |
-  |   live:  LiveSocketHandler -> WebSocketSink (per-client queue)     |
-  |   config: GavelProperties  ServerConfig  AuctionCloser (@Scheduled)|
-  +---------------------------------+-----------------------------------+
-                                    v
-  +---------------------------------------------------------------------+
-  | AuctionHouse (facade): check caller -> service -> commit -> publish |
-  |   AuthService  WalletService  AuctionService (locks, escrow)        |
-  |   EventPublisher -> every connected window                          |
-  +---------------------------------+-----------------------------------+
-                                    v
-  Database (HikariCP, inTransaction with deadlock retry) + DAOs (SQL)
-                                    v
-  MySQL (InnoDB): users, auctions, bids, ledger
-  SELECT ... FOR UPDATE row locks, UNIQUE and CHECK constraints
-```
-
-### Where the Spring Boot knowledge is
-
-| Spring feature | Where |
-|---|---|
-| `@SpringBootApplication`, component scan, auto-configuration | `GavelServerApplication` |
-| Dependency injection through constructors | every `@Service`, `@Repository`, `@Component`, controller |
-| `@Configuration` and `@Bean` methods | `ServerConfig` (database pool, password hasher, AuctionService) |
-| Typed settings with `@ConfigurationProperties` (a record) | `GavelProperties` + `application.properties` |
-| `@RestController`, `@GetMapping`, `@PostMapping`, `@PutMapping`, `@PathVariable`, `@RequestBody`, `@ResponseStatus` | `gavel.server.web` |
-| Global error handling with `@RestControllerAdvice` and `@ExceptionHandler` | `ApiErrors` |
-| A custom `HandlerMethodArgumentResolver` (controllers receive the logged-in `Account`) | `AccountResolver`, `WebConfig` |
-| WebSocket with `@EnableWebSocket` and a `TextWebSocketHandler` | `WebSocketConfig`, `LiveSocketHandler` |
-| `@Scheduled` background task | `AuctionCloser` |
-| `ApplicationRunner` start-up task | `StartupTasks` |
-| Starting the real app in a test on a random port | `GavelEndToEndTest` |
+- **Backend**: Python 3, Flask
+- **Database**: PostgreSQL (existing `ps2` database, `airline_hw` schema)
+- **Frontend**: HTML + CSS + vanilla JavaScript (no frameworks)
+- **DB Driver**: psycopg2
 
 ---
 
-## 2. Setup (once)
+## Project Structure
 
-### 2.1 What you need
-* Java 17 or newer (JDK)
-* MySQL 8.0.16 or newer (tested with 9.7). On a Mac: the installer from mysql.com, or `brew install mysql` then `brew services start mysql`.
-* Eclipse IDE for Java Developers (includes Maven support)
+```
+your_folder/
+├── app.py               ← Flask backend, all routes and DB queries
+├── requirements.txt     ← Python dependencies
+└── templates/
+    ├── index.html       ← Search form + flight results table
+    └── detail.html      ← Flight detail page with seat map
+```
 
-### 2.2 Create the databases
-Open a MySQL prompt as root (`mysql -u root -p`, or a query tab in MySQL Workbench) and run:
+---
 
+## Prerequisites
+
+- Python 3.8 or higher installed
+- PostgreSQL running locally on port 5432
+- Database `ps2` exists with schema `airline_hw`
+- Schema has these 6 tables: `airport`, `aircraft`, `flightservice`, `flight`, `passenger`, `booking`
+
+---
+
+## Setup & Run
+
+**Step 1 — Go into your project folder:**
+```bash
+cd /path/to/your_folder
+```
+
+**Step 2 — Create and activate a virtual environment:**
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+**Step 3 — Install dependencies:**
+```bash
+pip install flask psycopg2-binary
+```
+
+**Step 4 — Run the app:**
+```bash
+python app.py
+```
+
+**Step 5 — Open in browser:**
+```
+http://127.0.0.1:5000
+```
+
+> Keep the terminal open while using the app. Closing it stops the server.
+
+---
+
+## Database Connection
+
+The connection is configured in `app.py`:
+
+```python
+DATABASE_URL = "postgresql://postgres:mypassword123@localhost:5432/ps2"
+
+def get_db():
+    conn = psycopg2.connect(DATABASE_URL, options="-c search_path=airline_hw")
+    return conn
+```
+
+- **Host**: localhost
+- **Port**: 5432
+- **Database**: ps2
+- **Schema**: airline_hw
+- **User**: postgres
+- **Password**: mypassword123
+
+To change any of these, edit the `DATABASE_URL` line and/or the `search_path` value in `app.py`.
+
+---
+
+## Database Schema
+
+```
+Airport      (airport_code PK, name, city, country)
+Aircraft     (plane_type PK, capacity)
+FlightService(flight_number PK, airline_name, origin_code FK, dest_code FK, departure_time, duration)
+Flight       (flight_number PK FK, departure_date PK, plane_type FK)
+Passenger    (pid PK, passenger_name)
+Booking      (pid PK FK, flight_number PK FK, departure_date PK FK, seat_number)
+```
+
+- All departure times are in GMT
+- `duration` is stored as PostgreSQL `interval` type (handled automatically by the app)
+
+---
+
+## Features
+
+### a) Search Form (Home Page)
+- Dropdown to select origin airport
+- Dropdown to select destination airport
+- Date range picker (from date / to date)
+- Search button triggers a live fetch — no page reload
+
+### b) Flight Results
+Displays a table with:
+- Flight number
+- Airline name
+- Origin and destination codes + city names
+- Departure date
+- Departure time (GMT)
+- Flight duration
+
+All flights in the date range are shown regardless of whether they are fully booked.
+
+### c) Flight Detail Page
+Click any flight row to see:
+- Full flight info (aircraft type, route, times)
+- Total seat capacity of the plane
+- Number of available seats
+- Capacity fill bar (turns red when over 80% full)
+- Visual seat map (dark = booked, light = available, hover for passenger name)
+- Passenger manifest table with seat numbers
+
+---
+
+## API Routes
+
+| Method | Route | Description |
+|--------|-------|-------------|
+| GET | `/` | Home page with search form |
+| GET | `/search?origin=&dest=&date_from=&date_to=` | Returns JSON list of matching flights |
+| GET | `/flight/<flight_number>/<departure_date>` | Flight detail page |
+
+---
+
+## Test Queries for Demo
+
+### Verify DB connection before running:
+```bash
+python3 -c "
+import psycopg2
+conn = psycopg2.connect('postgresql://postgres:mypassword123@localhost:5432/ps2', options='-c search_path=airline_hw')
+cur = conn.cursor()
+cur.execute('SELECT COUNT(*) FROM airport')
+print('Airports:', cur.fetchone()[0])
+cur.execute('SELECT COUNT(*) FROM flight')
+print('Flights:', cur.fetchone()[0])
+cur.execute('SELECT COUNT(*) FROM booking')
+print('Bookings:', cur.fetchone()[0])
+conn.close()
+print('Connection OK')
+"
+```
+
+### UI Test Cases:
+
+**Test 1 — Search with results:**
+- Pick any origin/destination pair that exists in your `flightservice` table
+- Set a wide date range e.g. 2024-01-01 to 2026-12-31
+- Expected: flight results table appears
+
+**Test 2 — Search with no results:**
+- Pick two airports with no route between them
+- Expected: "No flights found" message
+
+**Test 3 — View seat availability:**
+- Click any flight from Test 1 results
+- Expected: detail page with seat count, seat map, passenger list
+
+**Test 4 — Live DB change (TA demo):**
+
+Open a new terminal:
+```bash
+psql -U postgres -d ps2
+SET search_path TO airline_hw;
+```
+
+Add a booking and refresh the detail page:
 ```sql
-CREATE DATABASE gavel;
-CREATE DATABASE gavel_test;
-CREATE USER 'gavel'@'localhost' IDENTIFIED BY 'gavel';
-GRANT ALL PRIVILEGES ON gavel.* TO 'gavel'@'localhost';
-GRANT ALL PRIVILEGES ON gavel_test.* TO 'gavel'@'localhost';
+INSERT INTO booking VALUES ('P001', 'AA101', '2024-01-15', 22);
+```
+→ Available seats should drop by 1.
+
+Add a new flight and search for it:
+```sql
+INSERT INTO flight VALUES ('AA101', '2026-06-01', 'Boeing 737');
+```
+→ Search that route with a date covering June 2026, new flight appears.
+
+---
+
+## Common Errors & Fixes
+
+| Error | Cause | Fix |
+|-------|-------|-----|
+| `relation "airport" does not exist` | Wrong schema name | Check `search_path=airline_hw` in `get_db()` |
+| `command not found: python` | Mac uses python3 | Use `python3 app.py` or activate `.venv` first |
+| `Access to 127.0.0.1 was denied` | Missing port in URL | Go to `http://127.0.0.1:5000` not `127.0.0.1` |
+| `TypeError: timedelta % int` | duration is interval type | Already fixed in latest app.py |
+| `500 error on search` | DB query failed | Check terminal for full traceback |
+
+---
+
+## Stopping the App
+
+Press `Ctrl + C` in the terminal where the app is running.
+
+---
+
+## Restarting After Changes
+
+Any time you edit `app.py`, stop and restart:
+```bash
+python app.py
 ```
 
-If you get "user already exists", skip the `CREATE USER` line. Tables are created automatically
-when the server starts (`src/main/resources/schema.sql`). `gavel_test` is wiped by the tests.
-All settings are in `src/main/resources/application.properties`.
-
-### 2.3 Import into Eclipse
-1. Remove any older Gavel project from the workspace (right-click, Delete, and do **not** tick "Delete project contents on disk").
-2. **File > Import > Maven > Existing Maven Projects**, choose the `Gavel` folder, Finish.
-3. Wait for "Building workspace" to finish (the first time, Maven downloads Spring Boot). If anything is red: right-click the project, **Maven > Update Project**, tick "Force Update", OK.
-
----
-
-## 3. Running
-
-1. Run `gavel.server.GavelServerApplication` (right-click, **Run As > Java Application**). The console ends with `Gavel server ready`.
-2. Run `gavel.client.ui.Launcher` (not GavelApp; see the comment in Launcher). Create an account, add funds, list an item.
-3. Run `Launcher` again for a second window, log in as another user and bid. Both windows update live.
-
-Admin login: `admin` / `admin123` (from `application.properties`). The admin's user menu has
-"Suspend or reinstate a user" and **"Check correctness (invariants)"**.
-
-Command line alternative: `mvn spring-boot:run` (server), `mvn javafx:run` (client), `mvn clean test` (tests).
-
----
-
-## 4. The correctness demo
-
-1. Run `gavel.tools.ResetDatabase`, start the server, then run `gavel.tools.BotLoadTest`.
-   30 bots, each with its own HTTP connection and live WebSocket, bid against each other for 20 seconds; then the invariant checker runs: **PASS**.
-2. Stop the server, run `ResetDatabase`, and start the server with the program argument `--gavel.unsafe=true` (Run Configurations > Arguments). This switches the row locks off.
-3. Run `BotLoadTest` again: **FAIL**, with a list of broken rules.
-
-Measured on the development machine (30 bots, 10 s, 3 auctions): safe mode PASS; unsafe mode FAIL
-with 18 broken rules (some unsafe bids were even stopped by MySQL's CHECK constraints). Same
-code, same load; only the locks differ. Throughput depends on the machine, so measure your own.
-
----
-
-## 5. How correctness is enforced
-
-| Rule | How |
-|---|---|
-| One bid at a time per auction | `SELECT ... FOR UPDATE` on the auction row before any check (`AuctionDao.lockById`). |
-| No deadlocks | Every transaction locks the auction first, then users by ascending id (`UserDao.lockByIds`). Tests assert the deadlock-retry counter stays 0. |
-| All or nothing | Each bid, close and deposit is one database transaction (`Database.inTransaction`). |
-| Only row locks, no gap locks | Connections use READ COMMITTED isolation (`Database`). |
-| You cannot spend money twice | Escrow: a leading bid moves money from balance to held; being outbid returns it. |
-| Retries are safe | Each bid carries a `clientBidId`; `UNIQUE (bidder_id, client_bid_id)` blocks duplicates. |
-| Exactly-once settlement | The closer re-checks `status = OPEN` under the row lock; only the first close settles. |
-| Anti-sniping | A bid in the last 30 s moves the end to 30 s from now, in the same UPDATE. |
-| Last line of defence | `CHECK (balance_cents >= 0)` and similar constraints in `schema.sql`. |
-| Screens never show uncommitted data | Events are published only after the transaction commits. |
-| One slow client cannot slow the others | Each WebSocket client has its own bounded queue; a client 2,000 messages behind is disconnected. |
-
-`InvariantChecker` proves the rules with SQL: money conserved, each wallet matches its ledger,
-escrow matches bids, bids rise by the minimum step, each auction shows its last bid, and exactly
-one payment and payout per sold auction.
-
----
-
-## 6. REST API
-
-All bodies are JSON. After login, send `Authorization: Bearer <token>`.
-Errors always look like `{"error": "Bid must be at least $61.00"}`.
-
-| Method | Path | Body | Answer |
-|---|---|---|---|
-| POST | `/api/register` | `{username, password}` | 201 |
-| POST | `/api/login` | `{username, password}` | `{token, wallet}` |
-| POST | `/api/logout` | | 204 |
-| GET | `/api/wallet` | | wallet |
-| POST | `/api/wallet/deposit` | `{amountCents}` | wallet |
-| GET | `/api/auctions` | | list of auctions |
-| GET | `/api/auctions/{id}` | | one auction |
-| POST | `/api/auctions` | `{title, startPriceCents, durationSeconds, reserveCents?, minIncrementCents?}` | 201, auction |
-| POST | `/api/auctions/{id}/bids` | `{amountCents, clientBidId}` | `{duplicate}` |
-| POST | `/api/auctions/{id}/cancel` | | 204 (admin) |
-| PUT | `/api/admin/users/{username}/suspended` | `{suspended}` | 204 (admin) |
-| GET | `/api/admin/invariants` | | `{ok, problems}` (admin) |
-
-Status codes: 400 rule broken or bad input, 401 not logged in, 403 not allowed, 404 not found.
-
-**Live events:** `ws://localhost:8080/ws?token=<token>` receives
-`{"type":"AUCTION_EVENT","auction":{...}}` (everyone) and `{"type":"WALLET_EVENT","wallet":{...}}`
-(only the wallet's owner).
-
----
-
-## 7. Tests
-
-99 JUnit 5 tests. Tests tagged `database` need MySQL and `gavel_test`; without them they are
-**skipped**, not failed. In Eclipse: right-click `src/test/java`, **Run As > JUnit Test**.
-
-| Test class | What it checks |
-|---|---|
-| `MoneyTest`, `AuctionViewTest`, `PasswordHasherTest`, `UiFormatTest`, `DatabaseScriptTest` | Cents parsing and formatting, minimum bid, JSON round trip, pepper + BCrypt, countdown text, splitting schema.sql. |
-| `TokenStoreTest` | Login tokens: creation, sliding expiry (fake clock), logout, suspension. |
-| `AuthAndWalletTest` | Registration rules, taken usernames, same message for wrong password and unknown user, suspension, deposits. |
-| `InvariantCheckerTest` | Corrupts data on purpose; each rule must be reported. |
-| `AuctionServiceConcurrencyTest` | 25 bidders at the same instant, 10 threads closing one auction (settled once), a bid retried 8 times (applied once), 500 concurrent deposits, cross-bidding without deadlocks, anti-sniping, business rules. |
-| `AuctionHouseTest` | Who receives which live event, closing and settlement, permissions, duplicate bids. |
-| `GavelEndToEndTest` | The real Spring Boot server on a free port: REST status codes, idempotent bids, admin, live WebSocket events, a WebSocket without a token is refused, 12 clients bidding for 3 s with invariants holding and no deadlock retries. |
-
----
-
-## 8. Logging
-
-SLF4J with Logback (`src/main/resources/logback.xml`, picked up by Spring Boot automatically).
-Console: short coloured lines. File: `logs/gavel-YYYY-MM-DD.log`, kept 7 days. Set the `gavel`
-logger to `DEBUG` to see every bid.
-
----
-
-## 9. Code map
-
-| Package | Classes |
-|---|---|
-| `gavel.common` | `Money`, `AuctionView`, `WalletView`, `LiveEvents`, `Json`, `api.ApiTypes` |
-| `gavel.server` | `GavelServerApplication` |
-| `gavel.server.config` | `GavelProperties`, `ServerConfig`, `AuctionCloser`, `StartupTasks` |
-| `gavel.server.db` | `Database`, `UserDao`, `AuctionDao`, `BidDao`, `LedgerDao`, `UserRow`, `AuctionRow`, `InvariantChecker` |
-| `gavel.server.service` | `AuctionHouse`, `Account`, `AuthService`, `WalletService`, `AuctionService`, `PasswordHasher`, `ServiceException` |
-| `gavel.server.events` | `EventSink`, `EventPublisher` |
-| `gavel.server.web` | `AuthController`, `WalletController`, `AuctionController`, `AdminController`, `ApiErrors`, `TokenStore`, `AccountResolver`, `WebConfig`, `Inputs` |
-| `gavel.server.live` | `WebSocketConfig`, `LiveSocketHandler`, `WebSocketSink` |
-| `gavel.client` | `GavelApi` |
-| `gavel.client.ui` | `Launcher`, `GavelApp`, `LoginView`, `MainView`, `AuctionCell`, `UiFormat`, `gavel.css` |
-| `gavel.tools` | `BotLoadTest`, `CheckInvariants`, `ResetDatabase`, `Settings` |
-
-## 10. Known limits
-
-* Login tokens live in memory, so restarting the server logs everyone out.
-* One server process; several would need shared token storage and a shared event channel.
-* The OUTBID and LOST labels only know about bids placed in the current session.
-* Play money only.
-
-## 11. AI assistance
-
-Parts of this code, its comments and this README were written with the help of an AI assistant
-(Claude). I reviewed, ran and tested everything and can explain every part.
+The app runs in debug mode so most Python errors will show in the terminal with a full traceback.
