@@ -1,0 +1,192 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Gavel: Correctness Under Concurrency in a Live Auction House (CS6103 final project).
+
+  One Maven project with two programs:
+    Server  gavel.server.GavelServerApplication   Spring Boot: REST API + WebSocket on port 8080, MySQL
+    Client  gavel.client.ui.Launcher              JavaFX desktop app (talks to the server over HTTP + WebSocket)
+
+  Packages:
+    gavel.common          money, the data sent between client and server, shared request/response records
+    gavel.server          Spring Boot application class
+    gavel.server.config   settings (GavelProperties), bean wiring, the auction-closing scheduler
+    gavel.server.db       JDBC + HikariCP pool, transactions, hand-written SQL (DAOs), invariant checker
+    gavel.server.service  accounts, wallets, bidding with escrow, settlement, the AuctionHouse facade
+    gavel.server.events   live events pushed to every connected window
+    gavel.server.web      REST controllers, login tokens, error handling
+    gavel.server.live     the WebSocket endpoint
+    gavel.client          GavelApi: Java HttpClient + WebSocket client for the server
+    gavel.client.ui       the JavaFX screens
+    gavel.tools           bot load test, invariant check, database reset
+
+  Build and run all tests:  mvn clean test        (MySQL must be running; see README)
+  Start the server:         mvn spring-boot:run
+  Start the client:         mvn javafx:run
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <!-- Spring Boot's parent pom: tested library versions, Java compiler settings and plugin set-up.
+       Because of it, most dependencies below need no version number. -->
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>3.3.5</version>
+    <relativePath/>
+  </parent>
+
+  <groupId>edu.nyu.cs6103</groupId>
+  <artifactId>gavel</artifactId>
+  <version>4.0</version>
+  <packaging>jar</packaging>
+  <name>Gavel</name>
+
+  <properties>
+    <java.version>17</java.version>
+    <javafx.version>21.0.5</javafx.version>
+    <!-- Default JavaFX build; the profiles below pick the right one for this computer. -->
+    <javafx.platform>mac-aarch64</javafx.platform>
+  </properties>
+
+  <!-- JavaFX contains native code per operating system and chip. Maven turns on the matching
+       profile automatically, so the project runs on Apple Silicon, Intel Mac, Windows or Linux. -->
+  <profiles>
+    <profile>
+      <id>mac-apple-silicon</id>
+      <activation><os><family>mac</family><arch>aarch64</arch></os></activation>
+      <properties><javafx.platform>mac-aarch64</javafx.platform></properties>
+    </profile>
+    <profile>
+      <id>mac-intel</id>
+      <activation><os><family>mac</family><arch>x86_64</arch></os></activation>
+      <properties><javafx.platform>mac</javafx.platform></properties>
+    </profile>
+    <profile>
+      <id>windows</id>
+      <activation><os><family>windows</family></os></activation>
+      <properties><javafx.platform>win</javafx.platform></properties>
+    </profile>
+    <profile>
+      <id>linux</id>
+      <activation><os><family>unix</family><name>Linux</name></os></activation>
+      <properties><javafx.platform>linux</javafx.platform></properties>
+    </profile>
+  </profiles>
+
+  <dependencies>
+    <!-- ===================== Server ===================== -->
+
+    <!-- Spring MVC (REST controllers), Jackson (JSON) and logging (SLF4J + Logback).
+         The embedded web server is Undertow instead of the default Tomcat: both work; Undertow
+         is the one this project was tested with. -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-web</artifactId>
+      <exclusions>
+        <exclusion>
+          <groupId>org.springframework.boot</groupId>
+          <artifactId>spring-boot-starter-tomcat</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-websocket</artifactId>
+      <exclusions>
+        <exclusion>
+          <groupId>org.springframework.boot</groupId>
+          <artifactId>spring-boot-starter-tomcat</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-undertow</artifactId>
+    </dependency>
+
+    <!-- MySQL JDBC driver and the HikariCP connection pool (versions come from Spring Boot).
+         Plain JDBC on purpose: every SQL statement and lock is visible in gavel.server.db. -->
+    <dependency>
+      <groupId>com.mysql</groupId>
+      <artifactId>mysql-connector-j</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.zaxxer</groupId>
+      <artifactId>HikariCP</artifactId>
+    </dependency>
+
+    <!-- BCrypt password hashing -->
+    <dependency>
+      <groupId>org.mindrot</groupId>
+      <artifactId>jbcrypt</artifactId>
+      <version>0.4</version>
+    </dependency>
+
+    <!-- ===================== Client ===================== -->
+
+    <!-- JavaFX, pinned to this computer's platform; exclusions stop a second, wrong build. -->
+    <dependency>
+      <groupId>org.openjfx</groupId>
+      <artifactId>javafx-base</artifactId>
+      <version>${javafx.version}</version>
+      <classifier>${javafx.platform}</classifier>
+      <exclusions><exclusion><groupId>org.openjfx</groupId><artifactId>*</artifactId></exclusion></exclusions>
+    </dependency>
+    <dependency>
+      <groupId>org.openjfx</groupId>
+      <artifactId>javafx-graphics</artifactId>
+      <version>${javafx.version}</version>
+      <classifier>${javafx.platform}</classifier>
+      <exclusions><exclusion><groupId>org.openjfx</groupId><artifactId>*</artifactId></exclusion></exclusions>
+    </dependency>
+    <dependency>
+      <groupId>org.openjfx</groupId>
+      <artifactId>javafx-controls</artifactId>
+      <version>${javafx.version}</version>
+      <classifier>${javafx.platform}</classifier>
+      <exclusions><exclusion><groupId>org.openjfx</groupId><artifactId>*</artifactId></exclusion></exclusions>
+    </dependency>
+    <!-- Modern JavaFX theme (dark and light) -->
+    <dependency>
+      <groupId>io.github.mkpaz</groupId>
+      <artifactId>atlantafx-base</artifactId>
+      <version>2.0.1</version>
+      <exclusions><exclusion><groupId>org.openjfx</groupId><artifactId>*</artifactId></exclusion></exclusions>
+    </dependency>
+
+    <!-- ===================== Tests ===================== -->
+
+    <!-- JUnit 5 (version from Spring Boot). The tests start the real server on a free port and
+         use Java's own HttpClient, so no extra test library is needed. -->
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <!-- "mvn spring-boot:run" starts the server. "mvn package" builds a runnable jar:
+             java -jar target/gavel-4.0.jar -->
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+        <configuration>
+          <mainClass>gavel.server.GavelServerApplication</mainClass>
+        </configuration>
+      </plugin>
+      <plugin>
+        <!-- "mvn javafx:run" starts the desktop client -->
+        <groupId>org.openjfx</groupId>
+        <artifactId>javafx-maven-plugin</artifactId>
+        <version>0.0.8</version>
+        <configuration>
+          <mainClass>gavel.client.ui.GavelApp</mainClass>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

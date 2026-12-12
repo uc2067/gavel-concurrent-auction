@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Logging for the server, client and tools (Spring Boot picks this file up automatically).
+     Console: short, coloured lines. File: logs/gavel-YYYY-MM-DD.log, one file per day, kept for 7 days.
+     Change level="INFO" to "DEBUG" on the gavel logger to see every bid. -->
+<configuration>
+
+  <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder>
+      <pattern>%d{HH:mm:ss.SSS} %highlight(%-5level) %cyan(%-22logger{0}) [%thread] %msg%n</pattern>
+    </encoder>
+  </appender>
+
+  <!-- Prudent mode: the server, clients and tools run as separate programs and can all
+       write to the same daily file safely. -->
+  <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+    <prudent>true</prudent>
+    <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
+      <fileNamePattern>logs/gavel-%d{yyyy-MM-dd}.log</fileNamePattern>
+      <maxHistory>7</maxHistory>
+    </rollingPolicy>
+    <encoder>
+      <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level %logger{36} [%thread] %msg%n</pattern>
+    </encoder>
+  </appender>
+
+  <!-- Our own code -->
+  <logger name="gavel" level="INFO"/>
+
+  <!-- Libraries: only warnings and errors -->
+  <logger name="com.zaxxer.hikari" level="WARN"/>
+  <logger name="com.mysql" level="WARN"/>
+  <logger name="io.undertow" level="WARN"/>
+  <logger name="io.undertow.websockets.jsr" level="ERROR"/>
+  <logger name="org.xnio" level="WARN"/>
+  <logger name="org.jboss" level="WARN"/>
+  <!-- Spring: keep its short start-up lines ("Started ... in 2.1 seconds", the port) -->
+  <logger name="org.springframework" level="WARN"/>
+  <logger name="org.springframework.boot.web.embedded" level="INFO"/>
+  <logger name="gavel.server.GavelServerApplication" level="INFO"/>
+
+  <root level="INFO">
+    <appender-ref ref="CONSOLE"/>
+    <appender-ref ref="FILE"/>
+  </root>
+</configuration>
