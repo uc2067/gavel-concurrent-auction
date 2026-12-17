@@ -7,6 +7,7 @@ import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
+import javafx.util.Duration;
 
 /**
  * How one auction looks in the left-hand list: a card with title and status pill, seller and
@@ -18,6 +19,12 @@ import javafx.scene.layout.VBox;
  * with whichever item a cell should show now (or {@code empty = true} for a blank row). So
  * updateItem must always set every label, and clear the cell when it is empty; otherwise old
  * text from a previous item would show through.
+ *
+ * <h2>Price flash</h2>
+ * The cell remembers which auction and price it showed last time. If it is asked to show the
+ * <i>same</i> auction again with a <i>different</i> price, someone just bid, so the card is
+ * tinted for a moment (see {@link Motion#highlight}). A different auction in a reused cell is
+ * not a bid, so it does not flash.
  */
 final class AuctionCell extends ListCell<AuctionView> {
 
@@ -39,6 +46,8 @@ final class AuctionCell extends ListCell<AuctionView> {
 	private final Label leader = new Label();
 	private final Label relation = new Label();
 	private final VBox card;
+	private long shownId = -1;     // which auction this cell showed last time
+	private Long shownPrice;        // and at what price
 
 	AuctionCell(Context ctx) {
 		this.ctx = ctx;
@@ -68,8 +77,14 @@ final class AuctionCell extends ListCell<AuctionView> {
 		super.updateItem(v, empty);
 		if (empty || v == null) {
 			setGraphic(null);
+			shownId = -1;
 			return;
 		}
+		if (v.id == shownId && v.currentPriceCents != null && !v.currentPriceCents.equals(shownPrice)) {
+			Motion.highlight(card, "flash", Duration.millis(900));
+		}
+		shownId = v.id;
+		shownPrice = v.currentPriceCents;
 		long left = UiFormat.secondsLeft(v, ctx.clockOffsetMillis());
 		boolean open = UiFormat.isOpen(v);
 

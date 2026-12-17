@@ -14,7 +14,6 @@ import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-
 import atlantafx.base.controls.Spacer;
 import atlantafx.base.theme.Styles;
 import gavel.client.GavelApi;
@@ -24,9 +23,11 @@ import gavel.common.api.ApiTypes.NewAuctionRequest;
 import gavel.common.WalletView;
 import javafx.animation.FadeTransition;
 import javafx.animation.KeyFrame;
+import javafx.animation.ParallelTransition;
 import javafx.animation.PauseTransition;
 import javafx.animation.SequentialTransition;
 import javafx.animation.Timeline;
+import javafx.animation.TranslateTransition;
 import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
@@ -88,6 +89,12 @@ import javafx.util.Duration;
  * ignores any view whose version is lower than the one already held, so an old message that
  * arrives late can never move a price backwards on screen.
  *
+ * <h2>Feedback and motion</h2>
+ * Small animations from {@link Motion} make live changes easy to notice: the price box pulses
+ * when someone bids, the wallet chips flash when money moves, the bid button turns green when a
+ * bid is accepted, the input shakes when it is rejected, and new feed rows slide in. They are
+ * visual only and never change any data.
+ *
  * <h2>Countdown</h2>
  * A {@link Timeline} ticks every second and redraws only the timers; it does not ask the server
  * anything. The end times come from the server, corrected by the server-minus-local clock offset.
@@ -97,6 +104,8 @@ final class MainView implements AuctionCell.Context {
 	private static final Logger log = LoggerFactory.getLogger(MainView.class);
 	private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss");
 	private static final int FEED_LIMIT = 40;
+	/** Narrower than this (in px), the screen switches to the compact, stacked layout. */
+	private static final double COMPACT_BELOW = 900;
 
 	private enum Filter { ALL, LIVE, SELLING, WINNING }
 
@@ -116,14 +125,31 @@ final class MainView implements AuctionCell.Context {
 	private Long selectedId;
 	private boolean rebuilding;
 	private boolean loggingOut;
+	private boolean bidInFlight;   // true while a bid request is waiting for the server
 	private Filter filter = Filter.ALL;
 
 	private final StackPane root;
 	private final Timeline ticker;
 
+	// Responsive layout: the same panels are placed side by side (wide) or stacked (compact).
+	private final BorderPane frame = new BorderPane();
+	private final VBox appBarBox = new VBox();
+	private Node brand;
+	private Label subtitle;
+	private Button addFundsButton;
+	private Button newListingButton;
+	private Node themeSwitch;
+	private MenuButton userMenu;
+	private VBox listPanel;
+	private VBox detailPanel;
+	private VBox activityPanel;
+	private Boolean compact;   // null until the first layout pass
+
 	// App bar
 	private final Label balanceValue = new Label();
 	private final Label escrowValue = new Label();
+	private Node balanceChip;
+	private Node escrowChip;
 	private final VBox banner = new VBox();
 
 	// List
@@ -168,9 +194,10 @@ final class MainView implements AuctionCell.Context {
 		this.me = wallet.username;
 		this.admin = "ADMIN".equals(wallet.role);
 
-		BorderPane frame = new BorderPane();
-		frame.setTop(new VBox(appBar(), banner));
-		frame.setCenter(workspace());
+		buildAppBar();
+		listPanel = listPanel();
+		buildRightPanels();
+		frame.setTop(new VBox(appBarBox, banner));
 		frame.setBottom(statusBar());
 
 		toast.getStyleClass().add("toast");
@@ -181,6 +208,13 @@ final class MainView implements AuctionCell.Context {
 		StackPane.setAlignment(toast, Pos.BOTTOM_CENTER);
 		StackPane.setMargin(toast, new Insets(0, 0, 56, 0));
 		root = new StackPane(frame, toast);
+		applyLayout(false);
+		// Switch layout when the window crosses COMPACT_BELOW, e.g. when tiled to half the screen.
+		root.widthProperty().addListener((o, a, w) -> {
+			if (w.doubleValue() > 0) {
+				applyLayout(w.doubleValue() < COMPACT_BELOW);
+			}
+		});
 
 		banner.getStyleClass().add("banner");
 		banner.getChildren().add(new Label("Disconnected from the server. Log out and log in again once it is running."));
@@ -228,15 +262,17 @@ final class MainView implements AuctionCell.Context {
 
 	// ---------- Layout ----------
 
-	private Node appBar() {
+	private void buildAppBar() {
 		Label word = new Label("Gavel");
 		word.getStyleClass().add("wordmark");
 		Circle dot = new Circle(4);
 		dot.getStyleClass().add("wordmark-dot");
-		HBox brand = new HBox(5, word, dot);
-		brand.setAlignment(Pos.BASELINE_LEFT);
-		Label sub = new Label("Live auction house");
-		sub.getStyleClass().add("muted");
+		HBox brandBox = new HBox(5, word, dot);
+		brandBox.setAlignment(Pos.BASELINE_LEFT);
+		brand = brandBox;
+		subtitle = new Label("Live auction house");
+		subtitle.getStyleClass().add("muted");
+		HBox.setMargin(subtitle, new Insets(4, 0, 0, 6));
 
 		Button addFunds = new Button("Add funds");
 		addFunds.getStyleClass().add(Styles.BUTTON_OUTLINED);
@@ -250,33 +286,85 @@ final class MainView implements AuctionCell.Context {
 		avatar.getStyleClass().add("avatar");
 		MenuButton user = new MenuButton(me + (admin ? "  (admin)" : ""), avatar);
 		user.getStyleClass().add(Styles.FLAT);
-		MenuItem theme = new MenuItem(app.isDark() ? "Switch to light theme" : "Switch to dark theme");
-		theme.setOnAction(e -> {
-			app.toggleTheme();
-			theme.setText(app.isDark() ? "Switch to light theme" : "Switch to dark theme");
-		});
 		MenuItem logout = new MenuItem("Log out");
 		logout.setOnAction(e -> {
 			log.info("{} logged out", me);
 			app.showLogin(host, String.valueOf(port));
 		});
-		user.getItems().add(theme);
 		if (admin) {
 			MenuItem suspend = new MenuItem("Suspend or reinstate a user...");
 			suspend.setOnAction(e -> suspendDialog());
 			MenuItem check = new MenuItem("Check correctness (invariants)");
 			check.setOnAction(e -> checkInvariants());
-			user.getItems().addAll(suspend, check);
+			user.getItems().addAll(suspend, check, new SeparatorMenuItem());
 		}
-		user.getItems().addAll(new SeparatorMenuItem(), logout);
+		user.getItems().add(logout);
 
-		HBox bar = new HBox(brand, sub, new Spacer(),
-				chip("BALANCE", balanceValue, "chip-balance"),
-				chip("IN ESCROW", escrowValue, "chip-escrow"),
-				addFunds, newListing, user);
-		bar.getStyleClass().add("app-bar");
-		HBox.setMargin(sub, new Insets(4, 0, 0, 6));
-		return bar;
+		balanceChip = chip("BALANCE", balanceValue, "chip-balance");
+		escrowChip = chip("IN ESCROW", escrowValue, "chip-escrow");
+		addFundsButton = addFunds;
+		newListingButton = newListing;
+		themeSwitch = app.themeSwitch();
+		userMenu = user;
+		appBarBox.getStyleClass().add("app-bar");
+	}
+
+	/**
+	 * Places the app bar items and the three panels for a wide or a compact window. The nodes are
+	 * built once and only moved between containers, so their state (selection, typed bid,
+	 * feed rows, animations) is kept when the layout switches.
+	 */
+	private void applyLayout(boolean makeCompact) {
+		if (compact != null && compact == makeCompact) {
+			return;
+		}
+		compact = makeCompact;
+		if (makeCompact) {
+			root.getStyleClass().add("compact");
+		} else {
+			root.getStyleClass().remove("compact");
+		}
+
+		// App bar: one row when wide; two rows when compact (actions, then money and theme).
+		if (makeCompact) {
+			appBarBox.getChildren().setAll(
+					barRow(brand, new Spacer(), addFundsButton, newListingButton, userMenu),
+					barRow(balanceChip, escrowChip, new Spacer(), themeSwitch));
+		} else {
+			appBarBox.getChildren().setAll(barRow(brand, subtitle, new Spacer(), balanceChip, escrowChip,
+					addFundsButton, newListingButton, themeSwitch, userMenu));
+		}
+
+		// Workspace: list | (detail over activity) when wide; one scrolling column when compact.
+		if (makeCompact) {
+			listPanel.setMinWidth(0);
+			listPanel.setPrefHeight(250);
+			listPanel.setMinHeight(220);
+			activityPanel.setPrefHeight(240);
+			VBox stack = new VBox(listPanel, detailPanel, activityPanel);
+			stack.getStyleClass().add("workspace");
+			ScrollPane scroll = new ScrollPane(stack);
+			scroll.setFitToWidth(true);
+			scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+			scroll.getStyleClass().add("workspace-scroll");
+			frame.setCenter(scroll);
+		} else {
+			listPanel.setMinWidth(380);
+			listPanel.setPrefHeight(Region.USE_COMPUTED_SIZE);
+			listPanel.setMinHeight(Region.USE_COMPUTED_SIZE);
+			activityPanel.setPrefHeight(Region.USE_COMPUTED_SIZE);
+			VBox col = new VBox(16, detailPanel, activityPanel);
+			HBox.setHgrow(col, Priority.ALWAYS);
+			HBox ws = new HBox(listPanel, col);
+			ws.getStyleClass().add("workspace");
+			frame.setCenter(ws);
+		}
+	}
+
+	private static HBox barRow(Node... nodes) {
+		HBox row = new HBox(nodes);
+		row.getStyleClass().add("app-bar-row");
+		return row;
 	}
 
 	private static Node chip(String label, Label value, String style) {
@@ -288,13 +376,7 @@ final class MainView implements AuctionCell.Context {
 		return chip;
 	}
 
-	private Node workspace() {
-		HBox ws = new HBox(listPanel(), rightColumn());
-		ws.getStyleClass().add("workspace");
-		return ws;
-	}
-
-	private Node listPanel() {
+	private VBox listPanel() {
 		Label title = new Label("Auctions");
 		title.getStyleClass().add("panel-title");
 		count.getStyleClass().add("count-badge");
@@ -340,6 +422,9 @@ final class MainView implements AuctionCell.Context {
 				bidField.setText(dollars(v.minimumBidCents()));
 			}
 			refreshDetail();
+			if (changed) {
+				Motion.fadeIn(detailContent, 6);   // soft hand-over to the newly picked auction
+			}
 		});
 		VBox.setVgrow(list, Priority.ALWAYS);
 
@@ -350,7 +435,7 @@ final class MainView implements AuctionCell.Context {
 		return panel;
 	}
 
-	private Node rightColumn() {
+	private void buildRightPanels() {
 		VBox detail = new VBox(new StackPane(detailContent, detailEmpty));
 		detail.getStyleClass().add("panel");
 		buildDetail();
@@ -369,9 +454,8 @@ final class MainView implements AuctionCell.Context {
 		activity.setMinHeight(150);
 		VBox.setVgrow(activity, Priority.ALWAYS);
 
-		VBox col = new VBox(16, detail, activity);
-		HBox.setHgrow(col, Priority.ALWAYS);
-		return col;
+		detailPanel = detail;
+		activityPanel = activity;
 	}
 
 	private void buildDetail() {
@@ -405,6 +489,8 @@ final class MainView implements AuctionCell.Context {
 		bidField.getStyleClass().add("bid-field");
 		bidField.setId("bidField");
 		bidField.setOnAction(e -> placeBid());
+		// Keep the button label in step with the amount typed, e.g. "Bid $12.00".
+		bidField.textProperty().addListener((o, a, b) -> updateBidButtonText());
 		HBox.setHgrow(bidField, Priority.ALWAYS);
 		HBox input = new HBox(8, dollar, bidField);
 		input.setAlignment(Pos.CENTER_LEFT);
@@ -439,7 +525,7 @@ final class MainView implements AuctionCell.Context {
 
 	private Button quickButton(String text, long addCents) {
 		Button b = new Button(text);
-		b.getStyleClass().addAll(Styles.SMALL, "quick-bid");
+		b.getStyleClass().addAll(Styles.SMALL, Styles.ROUNDED, "quick-bid");
 		b.setOnAction(e -> {
 			AuctionView v = selected();
 			if (v == null) {
@@ -544,6 +630,13 @@ final class MainView implements AuctionCell.Context {
 		if (live) {
 			announce(old, v);
 		}
+		boolean priceMoved = old != null && v.currentPriceCents != null
+				&& !v.currentPriceCents.equals(old.currentPriceCents);
+		if (priceMoved && selectedId != null && selectedId == v.id) {
+			Node priceBox = statPrice.getParent();
+			Motion.pulse(priceBox);
+			Motion.highlight(priceBox, "flash", Duration.millis(900));
+		}
 		rebuildList();
 		if (selectedId != null && selectedId == v.id) {
 			try {
@@ -571,6 +664,7 @@ final class MainView implements AuctionCell.Context {
 			if (me.equals(old.leader) && !me.equals(v.leader)) {
 				toast("You were outbid on " + v.title, false);
 				if (selectedId != null && selectedId == v.id) {
+					Motion.highlight(bidBox, "flash-danger", Duration.millis(1200));
 					// Replace the old "You are in the lead" line, which is no longer true.
 					bidMessage("You were outbid by " + v.leader + ". The minimum is now "
 							+ Money.format(v.minimumBidCents()) + ".", true);
@@ -607,6 +701,7 @@ final class MainView implements AuctionCell.Context {
 		HBox row = new HBox(dot, t, time);
 		row.getStyleClass().add("feed-row");
 		feed.getChildren().add(0, row);
+		Motion.fadeIn(row, -6);   // new rows drop in from above
 		if (feed.getChildren().size() > FEED_LIMIT) {
 			feed.getChildren().remove(FEED_LIMIT);
 		}
@@ -614,6 +709,15 @@ final class MainView implements AuctionCell.Context {
 
 	/** Shows a new wallet (pushed by the server after any change to this user's money). */
 	private void applyWallet(WalletView w) {
+		// Flash a chip when its amount changes (but not on the very first fill after login).
+		if (balanceChip != null && !balanceValue.getText().isEmpty()) {
+			if (w.balanceCents != wallet.balanceCents) {
+				Motion.highlight(balanceChip, "flash", Duration.millis(900));
+			}
+			if (w.heldCents != wallet.heldCents) {
+				Motion.highlight(escrowChip, "flash", Duration.millis(900));
+			}
+		}
 		wallet.balanceCents = w.balanceCents;
 		wallet.heldCents = w.heldCents;
 		balanceValue.setText(Money.format(w.balanceCents));
@@ -793,25 +897,61 @@ final class MainView implements AuctionCell.Context {
 			bidMessage(ex.getMessage(), true);
 			return;
 		}
+		bidInFlight = true;
 		bidButton.setDisable(true);
+		bidButton.setText("Placing bid...");
 		bidMessage("Placing your bid...", false);
 		long auctionId = v.id;
 		// GavelApi attaches a new random clientBidId (UUID) to the request, which makes a retry safe.
 		conn.placeBid(auctionId, cents).whenComplete((data, err) -> Platform.runLater(() -> {
+			bidInFlight = false;
 			bidButton.setDisable(conn.isClosed());
 			if (err != null) {
+				updateBidButtonText();
 				bidMessage(LoginView.errorText(err), true);
 			} else {
 				bidOn.add(auctionId);
 				bidMessage("Bid of " + Money.format(cents) + " placed. You are in the lead.", false);
+				showBidAccepted();
 				list.refresh();
 			}
 		}));
 	}
 
+	/** Briefly turns the bid button green with a tick, then puts it back to normal. */
+	private void showBidAccepted() {
+		bidButton.setText("\u2713  Bid placed");
+		bidButton.getStyleClass().remove(Styles.ACCENT);
+		bidButton.getStyleClass().add(Styles.SUCCESS);
+		Motion.pulse(bidButton);
+		PauseTransition back = new PauseTransition(Duration.millis(1400));
+		back.setOnFinished(e -> {
+			bidButton.getStyleClass().remove(Styles.SUCCESS);
+			bidButton.getStyleClass().add(Styles.ACCENT);
+			updateBidButtonText();
+		});
+		back.play();
+	}
+
+	/** Shows the amount on the button ("Bid $12.00"), or just "Place bid" if the text is not a price. */
+	private void updateBidButtonText() {
+		if (bidInFlight || bidButton.getStyleClass().contains(Styles.SUCCESS)) {
+			return;   // leave "Placing bid..." or the green tick alone
+		}
+		try {
+			bidButton.setText("Bid " + Money.format(Money.parseDollars(bidField.getText())));
+		} catch (IllegalArgumentException ex) {
+			bidButton.setText("Place bid");
+		}
+	}
+
 	private void bidMessage(String text, boolean error) {
 		bidMessage.setText(text);
 		bidMessage.getStyleClass().setAll("label", "form-message", error ? "error" : "ok");
+		Motion.fadeIn(bidMessage, 4);
+		if (error) {
+			Motion.shake(bidField.getParent());   // shake the "$ [amount]" row
+		}
 	}
 
 	private void cancelSelected() {
@@ -1018,11 +1158,16 @@ final class MainView implements AuctionCell.Context {
 		if (toastAnim != null) {
 			toastAnim.stop();
 		}
-		FadeTransition in = new FadeTransition(Duration.millis(150), toast);
-		in.setToValue(1);
+		// Fade in while rising 12 px, stay 3 seconds, then fade out.
+		toast.setTranslateY(12);
+		FadeTransition fadeIn = new FadeTransition(Duration.millis(180), toast);
+		fadeIn.setToValue(1);
+		TranslateTransition rise = new TranslateTransition(Duration.millis(180), toast);
+		rise.setToY(0);
 		FadeTransition out = new FadeTransition(Duration.millis(400), toast);
 		out.setToValue(0);
-		toastAnim = new SequentialTransition(in, new PauseTransition(Duration.seconds(3)), out);
+		toastAnim = new SequentialTransition(new ParallelTransition(fadeIn, rise),
+				new PauseTransition(Duration.seconds(3)), out);
 		toastAnim.play();
 	}
 

@@ -3,11 +3,12 @@ package gavel.client.ui;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
-
 import atlantafx.base.theme.Styles;
 import gavel.client.GavelApi;
 import javafx.application.Platform;
+import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
@@ -35,6 +36,9 @@ import javafx.scene.shape.Circle;
  * to the UI thread with {@code Platform.runLater}, where it is safe to change labels or switch
  * to the main screen. While waiting, the button is disabled so a double click
  * cannot log in twice.
+ *
+ * <p>Small touches: the card fades up into place on open, shakes when something is wrong, and
+ * a light/dark switch sits in the top-right corner.
  */
 final class LoginView {
 
@@ -49,6 +53,7 @@ final class LoginView {
 	private final Label message = new Label();
 	private final ToggleButton loginTab = new ToggleButton("Log in");
 	private final ToggleButton registerTab = new ToggleButton("Create account");
+	private VBox card;
 
 	LoginView(GavelApp app, String hostText, String portText) {
 		this.app = app;
@@ -106,18 +111,24 @@ final class LoginView {
 		server.setAnimated(false);
 		server.getStyleClass().add(Styles.DENSE);
 
-		VBox card = new VBox(brand, tagline, modes,
+		card = new VBox(brand, tagline, modes,
 				fieldLabel("USERNAME"), username,
 				fieldLabel("PASSWORD"), password,
 				submit, message, server);
 		card.getStyleClass().add("login-card");
-		VBox.setMargin(modes, new javafx.geometry.Insets(10, 0, 4, 0));
-		VBox.setMargin(submit, new javafx.geometry.Insets(8, 0, 0, 0));
+		VBox.setMargin(modes, new Insets(10, 0, 4, 0));
+		VBox.setMargin(submit, new Insets(8, 0, 0, 0));
 		card.setMaxWidth(400);
 		card.setMaxHeight(VBox.USE_PREF_SIZE);
 
-		root = new StackPane(card);
+		// The light/dark switch sits in the top-right corner of the window.
+		Node theme = app.themeSwitch();
+		StackPane.setAlignment(theme, Pos.TOP_RIGHT);
+		StackPane.setMargin(theme, new Insets(18, 22, 0, 0));
+
+		root = new StackPane(card, theme);
 		root.getStyleClass().add("login-bg");
+		Motion.fadeIn(card, 14);   // the card glides up into place when the screen opens
 		Platform.runLater(username::requestFocus);
 	}
 
@@ -170,6 +181,9 @@ final class LoginView {
 	private void setMessage(String text, boolean error) {
 		message.setText(text);
 		message.getStyleClass().setAll("label", "form-message", error ? "error" : "ok");
+		if (error) {
+			Motion.shake(card);   // a quick "no" so the problem is noticed
+		}
 	}
 
 	/**
